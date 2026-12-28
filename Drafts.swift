@@ -10,6 +10,31 @@ extension Notification.Name {
     static let snippetsChanged = Notification.Name("TypingBoxSnippetsChanged")
 }
 
+/// Reads and writes the drafts and snippets files without ever losing what was there before.
+enum StoreFile {
+    /// Reads a list. If the file exists but can't be read, it's moved aside and `problem` says where,
+    /// so the next save doesn't replace it with an empty list.
+    static func load<T: Decodable>(_ type: [T].Type, from url: URL, decoder: JSONDecoder) -> (items: [T], problem: String?) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return ([], nil) }
+        if let data = try? Data(contentsOf: url), let items = try? decoder.decode(type, from: data) {
+            return (items, nil)
+        }
+        let name = url.deletingPathExtension().lastPathComponent
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HHmmss"
+        let kept = url.deletingLastPathComponent()
+            .appendingPathComponent("\(name) unreadable \(f.string(from: Date())) \(UUID().uuidString.prefix(4)).json")
+        do {
+            try fm.moveItem(at: url, to: kept)
+            return ([], "Your saved \(name) could not be read. The old file was kept as \(kept.path)")
+        } catch {
+            return ([], "Your saved \(name) could not be read, and the file could not be moved aside: \(url.path)")
+        }
+    }
+}
+
 struct Draft: Codable {
     var id: UUID
     var text: String
@@ -52,9 +77,12 @@ final class DraftStore {
     static let maxCount = 50
     private(set) var drafts: [Draft] = []   // newest first
     private let url: URL
+    /// Set when the saved file couldn't be read at launch.
+    private(set) var loadProblem: String?
 
-    init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    /// Tests pass their own folder. The app uses Application Support.
+    init(directory: URL? = nil) {
+        let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Typing Box", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         url = base.appendingPathComponent("drafts.json")
@@ -67,10 +95,9 @@ final class DraftStore {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: url) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        drafts = (try? decoder.decode([Draft].self, from: data)) ?? []
+        (drafts, loadProblem) = StoreFile.load([Draft].self, from: url, decoder: decoder)
     }
 
     private func save() {
@@ -83,13 +110,15 @@ final class DraftStore {
         NotificationCenter.default.post(name: .draftsChanged, object: nil)
     }
 
+    /// Drops the unpinned drafts that were edited longest ago, so an old draft you just worked on is kept.
     private func trim() {
-        var unpinnedSeen = 0
-        drafts = drafts.filter { d in
-            if d.pinned { return true }
-            unpinnedSeen += 1
-            return unpinnedSeen <= Self.maxCount
+        let unpinned = drafts.enumerated().filter { !$0.element.pinned }
+        guard unpinned.count > Self.maxCount else { return }
+        let byLastEdit = unpinned.sorted {
+            ($0.element.modified, -$0.offset) > ($1.element.modified, -$1.offset)
         }
+        let dropped = Set(byLastEdit.dropFirst(Self.maxCount).map { $0.element.id })
+        drafts.removeAll { dropped.contains($0.id) }
     }
 
     func draft(_ id: UUID) -> Draft? {
@@ -120,7 +149,8 @@ final class DraftStore {
     func setPinned(_ id: UUID, _ pinned: Bool) {
         guard let i = drafts.firstIndex(where: { $0.id == id }) else { return }
         drafts[i].pinned = pinned
-        trim()
+        // Unpinning counts as using the draft. Nothing is trimmed here, so unpinning never deletes anything.
+        if !pinned { drafts[i].modified = Date() }
         save()
     }
 

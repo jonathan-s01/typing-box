@@ -97,6 +97,7 @@ final class TypingTextView: NSTextView {
             textStorage?.replaceCharacters(in: r, with: "")
             didChangeText()
             setSelectedRange(NSRange(location: max(lineStart, sel.location - count), length: 0))
+            change = nil    // so the line is read instead of the removed spaces
             Speaker.shared.line(currentLineText())
         }
     }

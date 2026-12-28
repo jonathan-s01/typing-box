@@ -36,7 +36,8 @@ enum Markdown {
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
-            if trimmed.hasPrefix("```") {
+            // "```code```" on one line is inline code, not the start of a block.
+            if trimmed.hasPrefix("```") && (inCode || !trimmed.drop(while: { $0 == "`" }).contains("`")) {
                 if inCode {
                     out.append("<pre><code>" + code.map(escape).joined(separator: "\n") + "</code></pre>")
                     code = []
@@ -69,7 +70,12 @@ enum Markdown {
             }
             if let m = trimmed.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
                 flushParagraph(); flushQuote()
-                if listType != "ol" { closeList(); out.append("<ol>"); listType = "ol" }
+                if listType != "ol" { 
+                    closeList()
+                    let first = Int(trimmed.prefix(while: { $0.isNumber })) ?? 1
+                    out.append(first == 1 ? "<ol>" : "<ol start=\"\(first)\">")
+                    listType = "ol"
+                }
                 out.append("<li>\(inline(String(trimmed[m.upperBound...])))</li>")
                 continue
             }
@@ -109,12 +115,26 @@ enum Markdown {
     }
 
     private static func formatText(_ s: String) -> String {
+        // Addresses are swapped for markers first, so underscores and stars in them aren't treated as formatting.
+        // One pair of brackets inside an address is allowed, as in Wikipedia links.
         var t = s
-        t = replace(t, #"\[([^\]]+)\]\(([^)\s]+)\)"#, "<a href=\"$2\">$1</a>")
+        var addresses: [String] = []
+        if let re = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)"#) {
+            for m in re.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
+                guard let whole = Range(m.range, in: t), let label = Range(m.range(at: 1), in: t),
+                      let address = Range(m.range(at: 2), in: t) else { continue }
+                let link = "<a href=\"\u{E000}\(addresses.count)\u{E001}\">\(t[label])</a>"
+                addresses.append(String(t[address]))
+                t.replaceSubrange(whole, with: link)
+            }
+        }
         t = replace(t, #"\*\*(.+?)\*\*"#, "<strong>$1</strong>")
         t = replace(t, #"(?<![\w])__(.+?)__(?![\w])"#, "<strong>$1</strong>")
         t = replace(t, #"(?<![\*\w])\*(?!\s)(.+?)(?<!\s)\*(?![\*\w])"#, "<em>$1</em>")
         t = replace(t, #"~~(.+?)~~"#, "<del>$1</del>")
+        for (i, address) in addresses.enumerated() {
+            t = t.replacingOccurrences(of: "\u{E000}\(i)\u{E001}", with: address)
+        }
         return t
     }
 
