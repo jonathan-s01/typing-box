@@ -52,7 +52,7 @@ final class DraftsWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     private var didCenter = false
 
     var onOpen: ((UUID) -> Void)?
-    var onDeleted: ((UUID) -> Void)?
+    var onWillDelete: ((UUID) -> Void)?
     var onExport: ((Draft) -> Void)?
 
     private let fmt: DateFormatter = {
@@ -222,8 +222,8 @@ final class DraftsWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let row = table.selectedRow
+        onWillDelete?(d.id)      // before removing, while the box still knows this is its draft
         store.remove(d.id)
-        onDeleted?(d.id)
         if !shown.isEmpty {
             table.selectRowIndexes(IndexSet(integer: min(row, shown.count - 1)), byExtendingSelection: false)
         }

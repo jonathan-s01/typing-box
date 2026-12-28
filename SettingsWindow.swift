@@ -297,7 +297,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private func on(_ b: Bool) -> NSControl.StateValue { b ? .on : .off }
 
-    private func refresh() {
+    /// Options can also change from the Actions menu. Every control is saved when any one changes,
+    /// so they have to be up to date first.
+    func windowDidBecomeKey(_ notification: Notification) { refresh() }
+
+    func refresh() {
         speakTyping.state = on(s.speakTyping)
         silentVO.state = on(s.silentWithVoiceOver)
         voicePopup.selectItem(at: voicePopup.itemArray.firstIndex { ($0.representedObject as? String) == s.voiceID } ?? 0)
@@ -418,6 +422,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             header("In Typing Box: \(group)")
             for c in Commands.all where c.group == group {
                 let b = ShortcutRecorderButton(name: c.title, hotKey: s.shortcut(c.id), allowsClear: true)
+                // Global shortcuts pause here too, so pressing one is caught as already used instead of running.
+                b.onRecordingStarted = { [weak self] in self?.onSuspendHotKeys() }
                 b.onRecorded = { [weak self] r in self?.recordedLocal(c.id, r) }
                 localRecorders[c.id] = b
                 rows.append([plainLabel(c.title), b])

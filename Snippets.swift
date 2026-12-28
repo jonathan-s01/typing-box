@@ -14,15 +14,16 @@ struct Snippet: Codable {
 final class SnippetStore {
     private(set) var snippets: [Snippet] = []
     private let url: URL
+    /// Set when the saved file couldn't be read at launch.
+    private(set) var loadProblem: String?
 
-    init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    /// Tests pass their own folder. The app uses Application Support.
+    init(directory: URL? = nil) {
+        let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Typing Box", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         url = base.appendingPathComponent("snippets.json")
-        if let data = try? Data(contentsOf: url) {
-            snippets = (try? JSONDecoder().decode([Snippet].self, from: data)) ?? []
-        }
+        (snippets, loadProblem) = StoreFile.load([Snippet].self, from: url, decoder: JSONDecoder())
     }
 
     private func save() {

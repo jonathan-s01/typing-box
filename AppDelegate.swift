@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var hotKeyRefs: [EventHotKeyRef] = []
     private var hotKeyHandlerInstalled = false
     private var isBusy = false
+    /// The clipboard from before the last paste, until it's put back.
+    private var pendingRestore: (items: [NSPasteboardItem], change: Int)?
     private var lastText = ""
     private var currentDraftID: UUID?
     private let store = DraftStore()
@@ -58,8 +60,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         NotificationCenter.default.addObserver(self, selector: #selector(rebuildSnippetsMenu),
                                                name: .snippetsChanged, object: nil)
 
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(otherAppActivated(_:)),
+                                                          name: NSWorkspace.didActivateApplicationNotification, object: nil)
+
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+
+        let problems = [store.loadProblem, snippets.loadProblem].compactMap { $0 }
+        if !problems.isEmpty { showAlert(problems.joined(separator: "\n\n")) }
+    }
+
+    /// Remembers the app you were last in, so pasting goes back there even when the box
+    /// was reached from another Typing Box window or by clicking on it.
+    @objc private func otherAppActivated(_ note: Notification) {
+        guard !isBusy,
+              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.activationPolicy == .regular,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        previousApp = app
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -86,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let appMenu = NSMenu()
         appMenu.addItem(item("Settings\u{2026}", #selector(showSettings), ",", target: self))
         appMenu.addItem(.separator())
+        appMenu.addItem(item("Close Window", #selector(NSWindow.performClose(_:)), "w"))
         appMenu.addItem(item("Quit Typing Box", #selector(NSApplication.terminate(_:)), "q"))
         addSubmenu(appMenu, "Typing Box", to: main)
 
@@ -756,8 +775,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     @objc private func draftChosen(_ sender: NSPopUpButton) {
         let chosen = (sender.selectedItem?.representedObject as? String).flatMap { UUID(uuidString: $0) }
+        // Saving can drop the oldest draft, so get the chosen one first in case that's it.
+        let before = chosen.flatMap { store.draft($0) }
         saveNow()
-        if let id = chosen, let d = store.draft(id) {
+        if let id = chosen, let d = store.draft(id) ?? before {
             loadIntoBox(d.text, id: id)
         } else {
             loadIntoBox("", id: nil)
@@ -766,8 +787,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func openDraft(_ id: UUID) {
+        let before = store.draft(id)     // saving can drop the oldest draft
         saveNow()
-        guard let d = store.draft(id) else { return }
+        guard let d = store.draft(id) ?? before else { return }
         loadIntoBox(d.text, id: id)
         showBox()
     }
@@ -791,7 +813,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if draftsController == nil {
             let c = DraftsWindowController(store: store)
             c.onOpen = { [weak self] id in self?.openDraft(id) }
-            c.onDeleted = { [weak self] id in
+            c.onWillDelete = { [weak self] id in
                 guard let self, self.currentDraftID == id else { return }
                 self.loadIntoBox("", id: nil)
             }
@@ -969,6 +991,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     @objc func toggleSpeakTyping() {
         settings.speakTyping.toggle()
+        settingsController?.refresh()
         if settings.speakTyping {
             Speaker.shared.say("Speak typing on")
             if Speaker.shared.voiceOverRunning && settings.silentWithVoiceOver {
@@ -1068,7 +1091,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         Speaker.shared.stop()
 
         let pb = NSPasteboard.general
-        let saved = snapshot(pb)
+        let saved = takePendingRestore(pb) ?? snapshot(pb)
         pb.clearContents()
         pb.setString(text, forType: .string)
         if settings.pasteMarkdown {
@@ -1100,8 +1123,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 self.isBusy = false
                 if ok {
                     self.postKey(kVK_ANSI_V)
+                    self.pendingRestore = (saved, ourChange)
                     DispatchQueue.main.asyncAfter(deadline: .now() + restoreClipboardAfter) {
-                        if pb.changeCount == ourChange { self.restore(saved, to: pb) }
+                        guard self.pendingRestore?.change == ourChange else { return }   // a newer paste or pull took over
+                        if let items = self.takePendingRestore(pb) { self.restore(items, to: pb) }
                     }
                 } else {
                     self.announce("Could not return to the previous app. Text copied, press Command V.", error: true)
@@ -1116,8 +1141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     /// If nothing is selected, open the box without touching the field.
     @objc func openFromHotKey() {
         let me = ProcessInfo.processInfo.processIdentifier
-        guard !isBusy,
-              let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != me,
+        // Coming to the front now would send the paste or cut that's under way to the box itself.
+        guard !isBusy else { return }
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != me,
               AXIsProcessTrusted(),
               fieldHasSelection(in: front) else {
             showBox()
@@ -1142,7 +1168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         isBusy = true
         previousApp = front
         let pb = NSPasteboard.general
-        let saved = snapshot(pb)
+        // If a paste just happened, its clipboard restore has to wait: it would look like the cut arriving.
+        let taken = takePendingRestore(pb)
+        let saved = taken ?? snapshot(pb)
         let before = pb.changeCount
 
         waitForKeysUp(onlyReturn: false, triesLeft: 50) { [weak self] in
@@ -1153,6 +1181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 self.waitForClipboardChange(pb, from: before, triesLeft: 20) { changed in
                     self.isBusy = false
                     guard changed else {
+                        if taken != nil { self.restore(saved, to: pb) }
                         self.showBox()
                         self.announce("Nothing was cut from the field.", error: true)
                         return
@@ -1235,7 +1264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func waitForClipboardChange(_ pb: NSPasteboard, from count: Int, triesLeft: Int, then done: @escaping (Bool) -> Void) {
-        if pb.changeCount != count { done(true); return }
+        // Apps empty the clipboard first and add the text just after, so give the text a moment to arrive.
+        if pb.changeCount != count, pb.string(forType: .string) != nil || triesLeft <= 0 { done(true); return }
         if triesLeft <= 0 { done(false); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.waitForClipboardChange(pb, from: count, triesLeft: triesLeft - 1, then: done)
@@ -1252,6 +1282,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         up?.flags = .maskCommand
         down?.post(tap: .cghidEventTap)
         up?.post(tap: .cghidEventTap)
+    }
+
+    /// Hands over the clipboard waiting to be put back, if nothing else has changed the clipboard since.
+    private func takePendingRestore(_ pb: NSPasteboard) -> [NSPasteboardItem]? {
+        defer { pendingRestore = nil }
+        guard let p = pendingRestore, p.change == pb.changeCount else { return nil }
+        return p.items
     }
 
     private func snapshot(_ pb: NSPasteboard) -> [NSPasteboardItem] {

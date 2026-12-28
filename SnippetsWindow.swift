@@ -151,6 +151,7 @@ final class SnippetsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let s = selected()
         nameField.stringValue = s?.name ?? ""
         textView.string = s?.text ?? ""
+        textView.undoManager?.removeAllActions()   // otherwise Undo would put the last snippet's text into this one
         nameField.isEnabled = s != nil
         textView.isEditable = s != nil
     }

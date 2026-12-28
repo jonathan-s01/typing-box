@@ -31,6 +31,7 @@ Command Shift I: snippet menu at the cursor. Command Control 1 to 9: insert snip
 Command Shift T: speak typing on or off. Command Shift R: read all. Command Shift L: read line.
 Command Shift E: read sentence. Command Shift W: read word. Command Shift A: read selection.
 Command Shift C: announce word and character count. Control: stop speaking.
+Command W: close the window you're in (in the box, the same as Escape).
 Command F: find. Command G and Command Shift G: next and previous. Command Option F: find and replace.
 Cut, copy, paste, undo, redo and select all use the standard keys.
 
@@ -87,3 +88,5 @@ HotKey.swift (shortcuts and the recorder), TypingTextView.swift, Speaker.swift,
 Settings.swift, SettingsWindow.swift, Drafts.swift, DraftsWindow.swift,
 Snippets.swift, SnippetsWindow.swift, Markdown.swift.
 Saved data: ~/Library/Application Support/Typing Box/
+
+Tests for drafts, snippets and Markdown: bash tests/run.sh. They use a temporary folder and never touch your saved data.

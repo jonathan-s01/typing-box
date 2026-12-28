@@ -125,6 +125,7 @@ final class ShortcutRecorderButton: NSButton {
     var hotKey: HotKey? { didSet { updateTitle() } }
     var onRecordingStarted: (() -> Void)?
     var onRecorded: ((RecordResult) -> Void)?
+    private static weak var current: ShortcutRecorderButton?
     private var monitor: Any?
     private let name: String
     private let allowsClear: Bool
@@ -156,7 +157,14 @@ final class ShortcutRecorderButton: NSButton {
 
     @objc private func startRecording() {
         guard monitor == nil else { return }
+        ShortcutRecorderButton.current?.cancelRecording()
+        ShortcutRecorderButton.current = self
         ShortcutRecorderButton.isRecording = true
+        // Recording takes every key press, so stop if the Settings window closes or loses focus.
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(cancelRecording),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
+        }
         onRecordingStarted?()
         title = "Press new shortcut\u{2026}"
         let hint = allowsClear ? "Press the new shortcut. Delete removes it. Escape cancels."
@@ -168,6 +176,10 @@ final class ShortcutRecorderButton: NSButton {
             self.handle(event)
             return nil
         }
+    }
+
+    @objc private func cancelRecording() {
+        if monitor != nil { finish(.cancelled) }
     }
 
     private func handle(_ event: NSEvent) {
@@ -199,6 +211,7 @@ final class ShortcutRecorderButton: NSButton {
     private func finish(_ result: RecordResult) {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         ShortcutRecorderButton.isRecording = false
         updateTitle()
         onRecorded?(result)
